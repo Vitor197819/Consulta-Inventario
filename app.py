@@ -758,6 +758,31 @@ with tab_query:
                 else 0.0
             )
 
+            # Precio de venta destacado antes del resumen.
+            if len(result) == 1:
+                sale_price = float(result.iloc[0]["precio"])
+                st.markdown(
+                    (
+                        f'<div class="metric-card yellow" style="margin:.75rem 0;">'
+                        f'<div class="metric-value" style="font-size:1.65rem;">Q {sale_price:,.2f}</div>'
+                        f'<div class="metric-label" style="font-size:.92rem;">Precio de venta</div>'
+                        f'</div>'
+                    ),
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown("### Precio de venta por código")
+                price_cards = '<div class="metric-grid">'
+                for _, price_row in result.iterrows():
+                    price_cards += (
+                        f'<div class="metric-card yellow">'
+                        f'<div class="metric-value">Q {float(price_row["precio"]):,.2f}</div>'
+                        f'<div class="metric-label">{price_row["codigo"]}</div>'
+                        f'</div>'
+                    )
+                price_cards += '</div>'
+                st.markdown(price_cards, unsafe_allow_html=True)
+
             st.markdown("### Resumen")
 
             summary_html = (
@@ -797,6 +822,10 @@ with tab_query:
                     f'<div class="product-row">'
                     f'<span>Existencia</span>'
                     f'<b style="color:{stock_color}">{stock:,.0f}</b>'
+                    f'</div>'
+                    f'<div class="product-row">'
+                    f'<span>Precio de venta</span>'
+                    f'<b>Q {float(row["precio"]):,.2f}</b>'
                     f'</div>'
                     f'<div class="product-row">'
                     f'<span>Venta</span>'
@@ -960,3 +989,4 @@ with tab_admin:
                 st.info(
                     "Selecciona los tres archivos para validar."
                 )
+
