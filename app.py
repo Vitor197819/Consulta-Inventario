@@ -252,6 +252,16 @@ st.markdown(
     .location-field b {display:block;color:#102A43;font-size:1.12rem;}
     .no-location {color:#52606D;font-size:1rem;}
 
+    /* Selector de búsqueda: mayor legibilidad y azul corporativo EPA. */
+    [data-testid="stRadio"] [data-testid="stWidgetLabel"] p,
+    [data-testid="stRadio"] [role="radiogroup"] label,
+    [data-testid="stRadio"] [role="radiogroup"] label p,
+    [data-testid="stRadio"] [role="radiogroup"] label span {
+        color:var(--epa-blue) !important;
+        font-size:1.18rem !important;
+        font-weight:750 !important;
+    }
+
     </style>
     """,
     unsafe_allow_html=True,
