@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import unicodedata
 from datetime import datetime
 
 import pandas as pd
@@ -645,6 +646,40 @@ def query_products(codes):
     return df.sort_values("_order").drop(columns="_order")
 
 
+def description_terms(value):
+    normalized = unicodedata.normalize("NFKD", value.lower())
+    normalized = "".join(c for c in normalized if not unicodedata.combining(c))
+    return normalized.split()
+
+
+def search_descriptions(value):
+    terms = description_terms(value)
+    if sum(map(len, terms)) < 3:
+        return pd.DataFrame()
+    # PostgreSQL: literal substring matching, without installing extensions.
+    normalized = "translate(lower(coalesce(descripcion, '')), 'áéíóúüñàèìòùâêîôûäëïöç', 'aeiouunaeiouaeiouaeioc')"
+    conditions = " AND ".join(
+        f"strpos({normalized}, :term{i}) > 0" for i in range(len(terms))
+    )
+    sql = sql_text(f"""
+        SELECT codigo, descripcion FROM products
+        WHERE {conditions}
+        ORDER BY descripcion, codigo
+        LIMIT 31
+    """)
+    with get_engine().connect() as conn:
+        return pd.read_sql_query(sql, conn, params={f"term{i}": t for i, t in enumerate(terms)})
+
+
+def select_description_mode():
+    st.session_state.pop("query_results", None)
+
+
+def clear_description_selection():
+    select_description_mode()
+    st.session_state.pop("description_selection", None)
+
+
 def clear_codes():
     st.session_state["query_codes"] = ""
     st.session_state.pop("query_results", None)
@@ -673,73 +708,101 @@ with tab_query:
     if not products_table_exists():
         st.info("Primero publica los archivos desde Administración.")
     else:
-        with st.form("query_form"):
-            query_text = st.text_area(
-                "Códigos a consultar",
-                placeholder="Escribe o pega los códigos aquí\nUn código por línea",
-                height=145,
-                key="query_codes",
+        mode = st.radio("Buscar por", ["Código", "Descripción"], horizontal=True,
+                        key="search_mode", on_change=select_description_mode)
+        if mode == "Descripción":
+            description = st.text_input(
+                "Descripción del artículo", placeholder="Ej.: taladro 20V",
+                key="description_query", on_change=clear_description_selection,
             )
-            submitted = st.form_submit_button(
-                "🔎 Consultar",
-                type="primary",
-            )
-
-        st.button(
-            "🧹 Borrar códigos",
-            on_click=clear_codes,
-            use_container_width=True,
-        )
-
-        if submitted:
-            codes = []
-            for token in re.split(r"[\n,;\s]+", query_text.strip()):
-                code = normalize_code(token)
-                if code and code not in codes:
-                    codes.append(code)
-
-            if not codes:
-                st.warning("Ingresa al menos un código.")
+            if sum(map(len, description_terms(description))) < 3:
+                st.caption("Escribe al menos 3 caracteres y pulsa Enter.")
             else:
-                result = query_products(codes)
-
-                found = (
-                    set(result["codigo_match"].astype(str))
-                    if not result.empty
-                    else set()
+                matches = search_descriptions(description)
+                if matches.empty:
+                    st.info("No se encontraron artículos con esa descripción.")
+                else:
+                    if len(matches) > 30:
+                        st.caption("Mostrando las primeras 30 coincidencias. Añade palabras para precisar.")
+                    else:
+                        st.caption(f"{len(matches)} coincidencias")
+                    matches = matches.head(30)
+                    labels = dict(zip(matches["codigo"].astype(str), matches["descripcion"].astype(str)))
+                    chosen = st.multiselect(
+                        "Selecciona uno o varios artículos", options=list(labels),
+                        format_func=lambda code: f"{code} · {labels[code]}",
+                        key="description_selection", on_change=select_description_mode,
+                    )
+                    if st.button("🔎 Consultar seleccionados", type="primary", disabled=not chosen):
+                        st.session_state["query_results"] = query_products(chosen)
+        else:
+            with st.form("query_form"):
+                query_text = st.text_area(
+                    "Códigos a consultar",
+                    placeholder="Escribe o pega los códigos aquí\nUn código por línea",
+                    height=145,
+                    key="query_codes",
                 )
-                missing = [
-                    code for code in codes
-                    if match_code(code) not in found
-                ]
+                submitted = st.form_submit_button(
+                    "🔎 Consultar",
+                    type="primary",
+                )
 
-                if missing:
-                    missing_df = pd.DataFrame(
-                        {
-                            "codigo": missing,
-                            "codigo_match": [match_code(c) for c in missing],
-                            "descripcion": ["No encontrado"] * len(missing),
-                            "existencia": [0.0] * len(missing),
-                            "pzas": [0.0] * len(missing),
-                            "monto": [0.0] * len(missing),
-                            "precio": [0.0] * len(missing),
-                            "ubicaciones": [""] * len(missing),
-                            "cantidad_ubicaciones": [0] * len(missing),
+            st.button(
+                "🧹 Borrar códigos",
+                on_click=clear_codes,
+                use_container_width=True,
+            )
+
+            if submitted:
+                codes = []
+                for token in re.split(r"[\n,;\s]+", query_text.strip()):
+                    code = normalize_code(token)
+                    if code and code not in codes:
+                        codes.append(code)
+
+                if not codes:
+                    st.warning("Ingresa al menos un código.")
+                else:
+                    result = query_products(codes)
+
+                    found = (
+                        set(result["codigo_match"].astype(str))
+                        if not result.empty
+                        else set()
+                    )
+                    missing = [
+                        code for code in codes
+                        if match_code(code) not in found
+                    ]
+
+                    if missing:
+                        missing_df = pd.DataFrame(
+                            {
+                                "codigo": missing,
+                                "codigo_match": [match_code(c) for c in missing],
+                                "descripcion": ["No encontrado"] * len(missing),
+                                "existencia": [0.0] * len(missing),
+                                "pzas": [0.0] * len(missing),
+                                "monto": [0.0] * len(missing),
+                                "precio": [0.0] * len(missing),
+                                "ubicaciones": [""] * len(missing),
+                                "cantidad_ubicaciones": [0] * len(missing),
+                            }
+                        )
+                        result = pd.concat(
+                            [result, missing_df],
+                            ignore_index=True,
+                        )
+                        order = {
+                            match_code(code): i for i, code in enumerate(codes)
                         }
-                    )
-                    result = pd.concat(
-                        [result, missing_df],
-                        ignore_index=True,
-                    )
-                    order = {
-                        match_code(code): i for i, code in enumerate(codes)
-                    }
-                    result["_order"] = result["codigo_match"].map(order)
-                    result = result.sort_values("_order").drop(
-                        columns="_order"
-                    )
+                        result["_order"] = result["codigo_match"].map(order)
+                        result = result.sort_values("_order").drop(
+                            columns="_order"
+                        )
 
-                st.session_state["query_results"] = result
+                    st.session_state["query_results"] = result
 
         if "query_results" in st.session_state:
             result = st.session_state["query_results"].copy()
@@ -989,4 +1052,3 @@ with tab_admin:
                 st.info(
                     "Selecciona los tres archivos para validar."
                 )
-
