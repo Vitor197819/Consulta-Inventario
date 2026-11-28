@@ -1,4 +1,6 @@
 import io
+from html import escape
+from decimal import Decimal
 import os
 import re
 import unicodedata
@@ -233,31 +235,22 @@ st.markdown(
         .metric-value{font-size:1.2rem;}
     }
     
-    .location-box {
-        margin-top:.55rem;
-        padding:.65rem .7rem;
-        background:#f9fafb;
-        border:1px solid #eaecf0;
-        border-radius:12px;
-    }
-    .location-title {
-        color:#344054;
-        font-size:.8rem;
-        font-weight:800;
-        margin-bottom:.35rem;
-    }
-    .location-line {
-        color:#475467;
-        font-size:.82rem;
-        padding:.28rem 0;
-        border-bottom:1px solid #f0f1f3;
-    }
-    .location-line:last-child { border-bottom:0; }
-    .no-location {
-        color:#98a2b3;
-        font-size:.82rem;
-        font-style:italic;
-    }
+    .location-box {margin-top:1rem;padding:.85rem;background:#fff;border:2px solid #003399;border-radius:14px;}
+    .location-title {color:#003399;font-size:1.3rem;font-weight:850;margin-bottom:.75rem;}
+    .location-group {margin-top:.8rem;}
+    .location-group-title {font-size:1.12rem;font-weight:850;color:#003399;padding:.6rem;background:#eaf2ff;border-radius:8px;}
+    .location-group.deposit .location-group-title {background:#FED403;color:#003399;}
+    .location-line {margin-top:.55rem;padding:.75rem;border:1px solid #D9E2EC;border-radius:10px;background:#fff;}
+    .deposit .location-line {border-left:5px solid #FED403;background:#fffdf2;}
+    .location-head {display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap;}
+    .location-type {font-size:1.05rem;color:#003399;font-weight:750;overflow-wrap:anywhere;}
+    .location-qty {font-size:1.45rem;font-weight:850;color:#003399;white-space:nowrap;}
+    .location-qty small {font-size:.8rem;font-weight:650;}
+    .location-detail {display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.55rem;}
+    .location-field {flex:1 1 105px;background:#f1f5f9;border-radius:6px;padding:.4rem .55rem;overflow-wrap:anywhere;}
+    .location-field span {display:block;color:#475467;font-size:.82rem;}
+    .location-field b {display:block;color:#102A43;font-size:1.12rem;}
+    .no-location {color:#52606D;font-size:1rem;}
 
     </style>
     """,
@@ -484,6 +477,53 @@ def location_line(row):
     parts.append(f"Cantidad {cantidad_texto}")
 
     return " · ".join(parts)
+
+
+def render_location_groups(value):
+    groups = {True: [], False: []}
+    for line in value.split(" || "):
+        parts = [x.strip() for x in line.split(" · ") if x.strip()]
+        if not parts:
+            continue
+        fields, heading = [], []
+        qty = None
+        for part in parts:
+            if part.startswith("Cantidad "):
+                try:
+                    qty = Decimal(part[9:].replace(",", ""))
+                    if not qty.is_finite():
+                        qty = None
+                except Exception:
+                    qty = None
+            else:
+                match = re.match(r"^(Subzona|Elemento|Viga|Posición) (.*)$", part)
+                if match:
+                    fields.append(match.groups())
+                else:
+                    heading.append(part)
+        # Only explicit deposit labels; never assume an unknown zone is sales floor.
+        normalized = unicodedata.normalize("NFKD", " ".join(parts).lower())
+        normalized = "".join(c for c in normalized if not unicodedata.combining(c))
+        deposit = bool(re.search(r"\bdepositos?\b", normalized))
+        def fmt(n):
+            return f"{n:,.0f}" if n == n.to_integral_value() else f"{n:,.2f}"
+        title = " · ".join(heading) or "Ubicación registrada"
+        detail = "".join(f'<div class="location-field"><span>{escape(k)}</span><b>{escape(v)}</b></div>' for k,v in fields)
+        quantity = fmt(qty) if qty is not None else "—"
+        html = (f'<div class="location-line"><div class="location-head">'
+                f'<div class="location-type">{escape(title)}</div>'
+                f'<div class="location-qty">{quantity} <small>uds.</small></div></div>'
+                f'<div class="location-detail">{detail}</div></div>')
+        groups[deposit].append((qty, html))
+    result = []
+    for deposit, rows in groups.items():
+        if not rows:
+            continue
+        total = sum((q for q, _ in rows if q is not None), Decimal(0))
+        total_text = f" · {fmt(total)} uds. registradas" if all(q is not None for q,_ in rows) else ""
+        label = "DEPÓSITO" if deposit else "OTRAS UBICACIONES"
+        result.append(f'<div class="location-group {"deposit" if deposit else "other"}"><div class="location-group-title">{label} · {len(rows)} ubic. {total_text}</div>' + "".join(h for _,h in rows) + '</div>')
+    return "".join(result)
 
 
 def aggregate_locations(locations):
@@ -903,11 +943,7 @@ with tab_query:
                 ubicaciones = str(row.get("ubicaciones", "") or "").strip()
 
                 if ubicaciones:
-                    location_rows = "".join(
-                        f'<div class="location-line">{loc}</div>'
-                        for loc in ubicaciones.split(" || ")
-                        if loc.strip()
-                    )
+                    location_rows = render_location_groups(ubicaciones)
                     card += (
                         f'<div class="location-box">'
                         f'<div class="location-title">📍 Ubicaciones ({int(row.get("cantidad_ubicaciones", 0))})</div>'
