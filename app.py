@@ -847,6 +847,16 @@ def select_description_mode():
         st.session_state.pop(key, None)
 
 
+def change_search_mode():
+    st.session_state["scan_open"] = False
+    select_description_mode()
+
+
+def toggle_scan_panel():
+    st.session_state["scan_open"] = not st.session_state.get("scan_open", False)
+    select_description_mode()
+
+
 def clear_description_selection():
     select_description_mode()
     st.session_state.pop("description_selection", None)
@@ -880,9 +890,15 @@ with tab_query:
     if not products_table_exists():
         st.info("Primero publica los archivos desde Administración.")
     else:
-        mode = st.radio("Buscar por", ["Código", "Descripción", "Escanear"], horizontal=True,
-                        key="search_mode", on_change=select_description_mode)
-        if mode == "Descripción":
+        mode = st.radio("Buscar por", ["Código", "Descripción"], horizontal=True,
+                        key="search_mode_v2", on_change=change_search_mode)
+        scan_open = st.session_state.get("scan_open", False)
+        st.button("✕ Cerrar escáner" if scan_open else "📷 Escanear código de barras",
+                  key="camera_search_button", type="primary", use_container_width=True,
+                  on_click=toggle_scan_panel)
+        if scan_open:
+            scan_panel()
+        elif mode == "Descripción":
             description = st.text_input(
                 "Descripción del artículo", placeholder="Ej.: taladro 20V",
                 key="description_query", on_change=clear_description_selection,
@@ -907,8 +923,6 @@ with tab_query:
                     )
                     if st.button("🔎 Consultar seleccionados", type="primary", disabled=not chosen):
                         st.session_state["query_results"] = query_products(chosen)
-        elif mode == "Escanear":
-            scan_panel()
         else:
             with st.form("query_form"):
                 query_text = st.text_area(
@@ -1245,3 +1259,4 @@ with tab_admin:
                     st.error(f"No se pudo publicar el catálogo: {exc}")
             if st.session_state.pop("external_success", False):
                 st.success("Catálogo de códigos externos publicado correctamente.")
+
