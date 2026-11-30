@@ -255,6 +255,13 @@ st.markdown(
     .location-field b {display:block;color:#102A43;font-size:1.12rem;}
     .no-location {color:#52606D;font-size:1rem;}
 
+
+    [data-testid="stExpander"] details summary p,
+    [data-testid="stExpander"] details summary span {
+        color:var(--epa-blue) !important;
+        font-weight:800 !important;
+    }
+
     /* Selector de búsqueda: mayor legibilidad y azul corporativo EPA. */
     [data-testid="stRadio"] [data-testid="stWidgetLabel"] p,
     [data-testid="stRadio"] [role="radiogroup"] label,
@@ -808,7 +815,7 @@ def scan_panel():
         st.session_state["scan_event"] = event["id"]
         if event.get("code"):
             handle_barcode(event["code"])
-    with st.expander("Alternativa: foto del código"):
+    with st.expander("Foto del código"):
         photo = st.camera_input("Fotografía el código de barras", key="scan_photo")
         if photo is not None and st.button("Leer fotografía", key="scan_photo_read"):
             try:
@@ -822,7 +829,7 @@ def scan_panel():
                     st.warning("No se pudo leer el código. Acerca la cámara y mejora la iluminación.")
             except Exception:
                 st.error("No se pudo procesar la fotografía.")
-    with st.expander("Alternativa: código externo manual"):
+    with st.expander("Digitar código externo"):
         with st.form("external_manual"):
             manual = st.text_input("Código de barras manual", placeholder="EAN / UPC / código externo")
             if st.form_submit_button("Consultar código externo", type="primary") and manual.strip():
