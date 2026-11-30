@@ -730,12 +730,33 @@ scanner = components.declare_component("epa_scanner", path=os.path.join(os.path.
 
 def read_external(uploaded):
     uploaded.seek(0)
-    df = pd.read_csv(uploaded, dtype=str, keep_default_na=False, encoding="utf-8-sig")
-    df.columns = df.columns.str.strip().str.lower()
-    df = df.rename(columns={"codiae": "codigo_epa", "codeae": "codigo_externo"})
-    if not {"codigo_epa", "codigo_externo"}.issubset(df.columns):
-        raise ValueError("El CSV debe contener codigo_epa y codigo_externo (o CODIAE y CODEAE).")
-    df = df[["codigo_epa", "codigo_externo"]].copy()
+    filename = uploaded.name.lower()
+    if filename.endswith((".xlsx", ".xls")):
+        engine = "openpyxl" if filename.endswith(".xlsx") else "xlrd"
+        sheets = pd.read_excel(uploaded, sheet_name=None, dtype=str, keep_default_na=False, engine=engine)
+    elif filename.endswith(".csv"):
+        for encoding in ("utf-8-sig", "cp1252"):
+            try:
+                uploaded.seek(0)
+                sheets = {"CSV": pd.read_csv(uploaded, dtype=str, keep_default_na=False, encoding=encoding, sep=None, engine="python")}
+                break
+            except UnicodeDecodeError:
+                if encoding == "cp1252":
+                    raise
+    else:
+        raise ValueError("Formato no admitido. Usa CSV, XLSX o XLS.")
+    frames = []
+    for name, sheet in sheets.items():
+        sheet.columns = sheet.columns.str.strip().str.lower()
+        sheet = sheet.rename(columns={"codiae": "codigo_epa", "codeae": "codigo_externo"})
+        if sheet.empty and not len(sheet.columns):
+            continue
+        if not {"codigo_epa", "codigo_externo"}.issubset(sheet.columns):
+            raise ValueError(f"La hoja {name} debe contener CODIAE y CODEAE (o codigo_epa y codigo_externo).")
+        frames.append(sheet[["codigo_epa", "codigo_externo"]])
+    if not frames:
+        raise ValueError("No hay hojas válidas; se conserva el catálogo anterior.")
+    df = pd.concat(frames, ignore_index=True)
     df["codigo_match"] = df["codigo_epa"].map(match_code)
     df["codigo_externo"] = df["codigo_externo"].str.strip()
     df = df.loc[df["codigo_match"].ne("") & df["codigo_externo"].ne(""), ["codigo_externo", "codigo_match"]].drop_duplicates()
@@ -1240,10 +1261,10 @@ with tab_admin:
 
             st.divider()
             st.markdown("### Catálogo de códigos externos")
-            st.caption("Carga independiente: no requiere ventas, existencias ni ubicaciones.")
+            st.caption("Carga independiente: admite el archivo original de AS/400 (Excel o CSV), procesa todas las hojas y elimina duplicados. Publica siempre el catálogo completo.")
             if metadata.get("external_count"):
                 st.info(f"Equivalencias publicadas: {int(metadata['external_count']):,} · {metadata.get('external_updated', '')}")
-            external_file = st.file_uploader("4. Códigos externos — CSV", type=["csv"], key="external_upload")
+            external_file = st.file_uploader("4. Códigos externos — Excel o CSV", type=["xlsx", "xls", "csv"], key="external_upload")
             if external_file is not None:
                 try:
                     external = read_external(external_file)
