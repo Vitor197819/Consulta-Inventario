@@ -804,7 +804,7 @@ def handle_barcode(code):
 
 def scan_panel():
     st.markdown("### Escanear código de barras")
-    st.caption("Activa la cámara trasera y apunta al código. También puedes escribirlo o tomar una foto.")
+    st.caption("La cámara trasera se abre automáticamente. Apunta al código de barras. También puedes escribirlo o tomar una foto.")
     event = scanner(key="epa_live_scanner", default=None)
     if isinstance(event, dict) and event.get("id") and event.get("id") != st.session_state.get("scan_event"):
         st.session_state["scan_event"] = event["id"]
