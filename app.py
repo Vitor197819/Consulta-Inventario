@@ -189,7 +189,7 @@ st.markdown(
         font-size:1.35rem !important;
         font-weight:800 !important;
         line-height:1.55 !important;
-        min-height:170px !important;
+        min-height:92px !important;
         letter-spacing:.02em;
     }
 
@@ -272,6 +272,29 @@ st.markdown(
         font-weight:750 !important;
     }
 
+
+    /* Interfaz corporativa compacta; conserva los componentes nativos. */
+    .block-container {padding-top: 1.5rem; border-top:0; max-width:760px;}
+    .epa-brand {background:var(--epa-yellow); color:var(--epa-blue); padding:1rem 1.2rem; border-radius:14px;}
+    .epa-brand-title {font-size:1.65rem; font-weight:850; line-height:1.2;}
+    .epa-brand-sub {font-size:.95rem; font-weight:650; margin-top:.2rem;}
+    .updated-box {display:flex; flex-wrap:wrap; justify-content:space-between; gap:.25rem .8rem; background:transparent; border:0; padding:.3rem .1rem; margin:0; font-size:.82rem;}
+    [data-testid="stTabs"] [data-baseweb="tab-list"] {gap:.5rem;}
+    [data-testid="stTabs"] button[role="tab"] {border:1px solid var(--epa-blue) !important; border-radius:9px; background:#fff; padding:.55rem .75rem;}
+    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] {background:var(--epa-blue); color:white !important; border:1px solid var(--epa-blue) !important;}
+    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] p {color:white !important;}
+    [data-testid="stTabs"] [data-baseweb="tab-highlight"], [data-testid="stTabs"] [data-baseweb="tab-border"] {display:none;}
+    [data-testid="stRadio"] [role="radiogroup"] {gap:.65rem;}
+    [data-testid="stRadio"] [role="radiogroup"] label {border:1px solid var(--epa-blue); background:white; border-radius:9px; padding:.55rem .8rem; margin:0; flex:1; min-height:44px;}
+    [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {background:var(--epa-yellow);}
+    [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) > div:first-child {background:var(--epa-blue) !important; border-color:var(--epa-blue) !important;}
+    [data-testid="stExpander"] details {background:#fff; border:1px solid var(--epa-blue); border-radius:10px;}
+    [data-testid="stExpander"] details summary {min-height:48px;}
+    [data-testid="stExpander"] details summary p {font-size:1rem !important;}
+    .epa-section-label {color:var(--epa-blue); font-size:1rem; font-weight:800; border-top:1px solid var(--border); padding-top:.7rem;}
+    .st-key-clear_query button {background:transparent !important; color:var(--epa-blue) !important; border:1px solid var(--epa-blue) !important;}
+    .st-key-clear_query button:hover {background:#eaf2ff !important;}
+    @media(max-width:600px){.epa-brand-title{font-size:1.4rem;} .epa-brand{padding:.8rem;} [data-testid="stRadio"] [role="radiogroup"] label{padding:.45rem .55rem;}}
     </style>
     """,
     unsafe_allow_html=True,
@@ -815,25 +838,28 @@ def scan_panel():
         st.session_state["scan_event"] = event["id"]
         if event.get("code"):
             handle_barcode(event["code"])
-    with st.expander("Foto del código"):
-        photo = st.camera_input("Fotografía el código de barras", key="scan_photo")
-        if photo is not None and st.button("Leer fotografía", key="scan_photo_read"):
-            try:
-                image = Image.open(io.BytesIO(photo.getvalue())).convert("RGB")
-                codes = list(dict.fromkeys(r.text for r in zxingcpp.read_barcodes(image) if r.text))
-                if len(codes) == 1:
-                    handle_barcode(codes[0])
-                elif codes:
-                    st.warning("Hay varios códigos en la foto. Fotografía solo uno o escríbelo abajo.")
-                else:
-                    st.warning("No se pudo leer el código. Acerca la cámara y mejora la iluminación.")
-            except Exception:
-                st.error("No se pudo procesar la fotografía.")
-    with st.expander("Digitar código externo"):
-        with st.form("external_manual"):
-            manual = st.text_input("Código de barras manual", placeholder="EAN / UPC / código externo")
-            if st.form_submit_button("Consultar código externo", type="primary") and manual.strip():
-                handle_barcode(manual)
+    photo_col, manual_col = st.columns(2)
+    with photo_col:
+        with st.expander("Foto del código"):
+            photo = st.camera_input("Fotografía el código de barras", key="scan_photo")
+            if photo is not None and st.button("Leer fotografía", key="scan_photo_read"):
+                try:
+                    image = Image.open(io.BytesIO(photo.getvalue())).convert("RGB")
+                    codes = list(dict.fromkeys(r.text for r in zxingcpp.read_barcodes(image) if r.text))
+                    if len(codes) == 1:
+                        handle_barcode(codes[0])
+                    elif codes:
+                        st.warning("Hay varios códigos en la foto. Fotografía solo uno o escríbelo abajo.")
+                    else:
+                        st.warning("No se pudo leer el código. Acerca la cámara y mejora la iluminación.")
+                except Exception:
+                    st.error("No se pudo procesar la fotografía.")
+    with manual_col:
+        with st.expander("Digitar código externo"):
+            with st.form("external_manual"):
+                manual = st.text_input("Código de barras manual", placeholder="EAN / UPC / código externo")
+                if st.form_submit_button("Consultar código externo", type="primary") and manual.strip():
+                    handle_barcode(manual)
     if st.session_state.get("scan_last"):
         code = st.session_state["scan_last"]
         matches = st.session_state.get("scan_matches", [])
@@ -889,6 +915,11 @@ def clear_description_selection():
     st.session_state.pop("description_selection", None)
 
 
+def clear_description_query():
+    clear_description_selection()
+    st.session_state["description_query"] = ""
+
+
 def clear_codes():
     select_description_mode()
     st.session_state["query_codes"] = ""
@@ -897,14 +928,14 @@ def clear_codes():
 
 metadata = get_metadata()
 
-st.title("EPA · Inventario Tienda 6")
+st.markdown('''<div class="epa-brand"><div class="epa-brand-title">EPA | Inventario</div><div class="epa-brand-sub">Tienda 6 · Quetzaltenango</div></div>''', unsafe_allow_html=True)
 
 if metadata:
     st.markdown(
         f"""
         <div class="updated-box">
-            Datos actualizados: {metadata.get('updated_at', '—')}<br>
-            Productos cargados: {int(metadata.get('product_count', '0')):,}
+            <span>Actualizado: {escape(str(metadata.get('updated_at', '—')))}</span>
+            <span>{int(metadata.get('product_count', '0')):,} productos</span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -912,15 +943,14 @@ if metadata:
 else:
     st.warning("Aún no se han publicado datos.")
 
-tab_query, tab_admin = st.tabs(["🔎 Consulta", "⚙️ Administración"])
+tab_query, tab_admin = st.tabs(["Consulta", "Administración"])
 
 with tab_query:
     if not products_table_exists():
         st.info("Primero publica los archivos desde Administración.")
     else:
-        mode = st.radio("Buscar por", ["Código", "Descripción"], horizontal=True,
+        mode = st.radio("Buscar artículo", ["Código", "Descripción"], horizontal=True,
                         key="search_mode_v2", on_change=change_search_mode)
-        scan_panel()
         if mode == "Descripción":
             description = st.text_input(
                 "Descripción del artículo", placeholder="Ej.: taladro 20V",
@@ -944,7 +974,7 @@ with tab_query:
                         format_func=lambda code: f"{code} · {labels[code]}",
                         key="description_selection", on_change=select_description_mode,
                     )
-                    if st.button("🔎 Consultar seleccionados", type="primary", disabled=not chosen):
+                    if st.button("Consultar seleccionados", type="primary", disabled=not chosen, use_container_width=True):
                         select_description_mode()
                         st.session_state["query_results"] = query_products(chosen)
         else:
@@ -952,19 +982,14 @@ with tab_query:
                 query_text = st.text_area(
                     "Códigos a consultar",
                     placeholder="Escribe o pega los códigos aquí\nUn código por línea",
-                    height=145,
+                    height=100,
                     key="query_codes",
                 )
                 submitted = st.form_submit_button(
-                    "🔎 Consultar",
+                    "Consultar",
                     type="primary",
+                    use_container_width=True,
                 )
-
-            st.button(
-                "🧹 Borrar códigos",
-                on_click=clear_codes,
-                use_container_width=True,
-            )
 
             if submitted:
                 select_description_mode()
@@ -1016,6 +1041,10 @@ with tab_query:
                         )
 
                     st.session_state["query_results"] = result
+
+        st.markdown('<div class="epa-section-label">Consulta por código de barras</div>', unsafe_allow_html=True)
+        scan_panel()
+        st.button("Limpiar consulta", on_click=clear_codes if mode == "Código" else clear_description_query, use_container_width=True, key="clear_query", type="secondary")
 
         if "query_results" in st.session_state:
             result = st.session_state["query_results"].copy()
@@ -1284,3 +1313,4 @@ with tab_admin:
                     st.error(f"No se pudo publicar el catálogo: {exc}")
             if st.session_state.pop("external_success", False):
                 st.success("Catálogo de códigos externos publicado correctamente.")
+
