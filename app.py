@@ -8,6 +8,9 @@ from datetime import datetime
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
+from PIL import Image
+import zxingcpp
 from sqlalchemy import create_engine, inspect, text as sql_text
 from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
@@ -721,8 +724,127 @@ def search_descriptions(value):
         return pd.read_sql_query(sql, conn, params={f"term{i}": t for i, t in enumerate(terms)})
 
 
+# Separate barcode catalog; daily product uploads never replace it.
+scanner = components.declare_component("epa_scanner", path=os.path.join(os.path.dirname(__file__), "scanner"))
+
+
+def read_external(uploaded):
+    uploaded.seek(0)
+    df = pd.read_csv(uploaded, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    df.columns = df.columns.str.strip().str.lower()
+    df = df.rename(columns={"codiae": "codigo_epa", "codeae": "codigo_externo"})
+    if not {"codigo_epa", "codigo_externo"}.issubset(df.columns):
+        raise ValueError("El CSV debe contener codigo_epa y codigo_externo (o CODIAE y CODEAE).")
+    df = df[["codigo_epa", "codigo_externo"]].copy()
+    df["codigo_match"] = df["codigo_epa"].map(match_code)
+    df["codigo_externo"] = df["codigo_externo"].str.strip()
+    df = df.loc[df["codigo_match"].ne("") & df["codigo_externo"].ne(""), ["codigo_externo", "codigo_match"]].drop_duplicates()
+    if df.empty:
+        raise ValueError("No hay equivalencias válidas; se conserva el catálogo anterior.")
+    return df
+
+
+def publish_external(df, filename):
+    with get_engine().begin() as conn:
+        conn.execute(sql_text("CREATE TABLE IF NOT EXISTS codigos_externos (codigo_externo TEXT NOT NULL, codigo_match TEXT NOT NULL, PRIMARY KEY (codigo_externo, codigo_match))"))
+        conn.execute(sql_text("DELETE FROM codigos_externos"))
+        df.to_sql("codigos_externos", conn, if_exists="append", index=False, method="multi", chunksize=1000)
+        for key, value in {"external_count": str(len(df)), "external_file": filename, "external_updated": datetime.now().strftime("%d/%m/%Y %H:%M")}.items():
+            conn.execute(sql_text("INSERT INTO metadata(key,value) VALUES (:key,:value) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value"), {"key": key, "value": value})
+
+
+def barcode_aliases(code):
+    # UPC-A and its zero-prefixed EAN-13 representation are equivalent.
+    variants = [code]
+    if re.fullmatch(r"[0-9]{12}", code):
+        variants.append("0" + code)
+    elif re.fullmatch(r"0[0-9]{12}", code):
+        variants.append(code[1:])
+    return variants
+
+
+def lookup_external(code):
+    engine = get_engine()
+    variants = barcode_aliases(code.strip())
+    if not inspect(engine).has_table("codigos_externos"):
+        return []
+    with engine.connect() as conn:
+        rows = conn.execute(sql_text("SELECT DISTINCT codigo_match FROM codigos_externos WHERE codigo_externo IN (:a,:b) ORDER BY codigo_match"), {"a": variants[0], "b": variants[-1]}).fetchall()
+    return [r[0] for r in rows]
+
+
+def handle_barcode(code):
+    code = str(code).strip()
+    st.session_state.pop("query_results", None)
+    st.session_state["scan_last"] = code
+    st.session_state["scan_matches"] = lookup_external(code)
+    st.session_state.pop("scan_choice", None)
+
+
+def scan_panel():
+    st.markdown("### Escanear código de barras")
+    st.caption("Activa la cámara trasera y apunta al código. También puedes escribirlo o tomar una foto.")
+    event = scanner(key="epa_live_scanner", default=None)
+    if isinstance(event, dict) and event.get("id") and event.get("id") != st.session_state.get("scan_event"):
+        st.session_state["scan_event"] = event["id"]
+        if event.get("code"):
+            handle_barcode(event["code"])
+    with st.expander("Alternativa: foto del código"):
+        photo = st.camera_input("Fotografía el código de barras", key="scan_photo")
+        if photo is not None and st.button("Leer fotografía", key="scan_photo_read"):
+            try:
+                image = Image.open(io.BytesIO(photo.getvalue())).convert("RGB")
+                codes = list(dict.fromkeys(r.text for r in zxingcpp.read_barcodes(image) if r.text))
+                if len(codes) == 1:
+                    handle_barcode(codes[0])
+                elif codes:
+                    st.warning("Hay varios códigos en la foto. Fotografía solo uno o escríbelo abajo.")
+                else:
+                    st.warning("No se pudo leer el código. Acerca la cámara y mejora la iluminación.")
+            except Exception:
+                st.error("No se pudo procesar la fotografía.")
+    with st.form("external_manual"):
+        manual = st.text_input("Código de barras manual", placeholder="EAN / UPC / código externo")
+        if st.form_submit_button("Consultar código externo", type="primary") and manual.strip():
+            handle_barcode(manual)
+    if st.session_state.get("scan_last"):
+        code = st.session_state["scan_last"]
+        matches = st.session_state.get("scan_matches", [])
+        st.caption(f"Código leído: {code}")
+        if not matches:
+            st.warning("Sin equivalencia externa. Verifica que el catálogo esté publicado. Si es un código interno EPA, usa esta opción:")
+            if st.button("Consultar como código interno EPA"):
+                result = query_products([code])
+                if result.empty:
+                    st.warning("Código interno no encontrado en los datos de Tienda 6.")
+                else:
+                    st.session_state["query_results"] = result
+        elif len(matches) == 1:
+            result = query_products(matches)
+            if result.empty:
+                st.warning(f"Equivalencia EPA {matches[0]} encontrada, pero el artículo no está en los datos actuales de Tienda 6.")
+            else:
+                st.session_state["query_results"] = result
+        else:
+            st.warning("Este código corresponde a varios artículos. Selecciona el correcto.")
+            available = query_products(matches)
+            labels = dict(zip(available["codigo_match"].astype(str), available["descripcion"].astype(str)))
+            chosen = st.selectbox("Artículo EPA", [""] + matches, format_func=lambda c: f"{c} · {labels.get(c, 'No disponible en Tienda 6')}" if c else "Seleccionar artículo", key="scan_choice")
+            if chosen:
+                result = query_products([chosen])
+                if result.empty:
+                    st.session_state.pop("query_results", None)
+                    st.warning("Artículo no disponible en los datos actuales de Tienda 6.")
+                else:
+                    st.session_state["query_results"] = result
+            else:
+                st.session_state.pop("query_results", None)
+
+
 def select_description_mode():
     st.session_state.pop("query_results", None)
+    for key in ("scan_last", "scan_matches", "scan_choice"):
+        st.session_state.pop(key, None)
 
 
 def clear_description_selection():
@@ -758,7 +880,7 @@ with tab_query:
     if not products_table_exists():
         st.info("Primero publica los archivos desde Administración.")
     else:
-        mode = st.radio("Buscar por", ["Código", "Descripción"], horizontal=True,
+        mode = st.radio("Buscar por", ["Código", "Descripción", "Escanear"], horizontal=True,
                         key="search_mode", on_change=select_description_mode)
         if mode == "Descripción":
             description = st.text_input(
@@ -785,6 +907,8 @@ with tab_query:
                     )
                     if st.button("🔎 Consultar seleccionados", type="primary", disabled=not chosen):
                         st.session_state["query_results"] = query_products(chosen)
+        elif mode == "Escanear":
+            scan_panel()
         else:
             with st.form("query_form"):
                 query_text = st.text_area(
@@ -1098,3 +1222,26 @@ with tab_admin:
                 st.info(
                     "Selecciona los tres archivos para validar."
                 )
+
+
+            st.divider()
+            st.markdown("### Catálogo de códigos externos")
+            st.caption("Carga independiente: no requiere ventas, existencias ni ubicaciones.")
+            if metadata.get("external_count"):
+                st.info(f"Equivalencias publicadas: {int(metadata['external_count']):,} · {metadata.get('external_updated', '')}")
+            external_file = st.file_uploader("4. Códigos externos — CSV", type=["csv"], key="external_upload")
+            if external_file is not None:
+                try:
+                    external = read_external(external_file)
+                    ambiguous = int((external.groupby("codigo_externo")["codigo_match"].nunique() > 1).sum())
+                    st.info(f"{len(external):,} equivalencias únicas · {ambiguous} códigos con varios artículos.")
+                    if st.button("Publicar códigos externos", type="primary"):
+                        publish_external(external, external_file.name)
+                        for key in ("query_results", "scan_last", "scan_matches", "scan_choice"):
+                            st.session_state.pop(key, None)
+                        st.session_state["external_success"] = True
+                        st.rerun()
+                except Exception as exc:
+                    st.error(f"No se pudo publicar el catálogo: {exc}")
+            if st.session_state.pop("external_success", False):
+                st.success("Catálogo de códigos externos publicado correctamente.")
