@@ -803,8 +803,6 @@ def handle_barcode(code):
 
 
 def scan_panel():
-    st.markdown("### Escanear código de barras")
-    st.caption("La cámara trasera se abre automáticamente. Apunta al código de barras. También puedes escribirlo o tomar una foto.")
     event = scanner(key="epa_live_scanner", default=None)
     if isinstance(event, dict) and event.get("id") and event.get("id") != st.session_state.get("scan_event"):
         st.session_state["scan_event"] = event["id"]
@@ -824,10 +822,11 @@ def scan_panel():
                     st.warning("No se pudo leer el código. Acerca la cámara y mejora la iluminación.")
             except Exception:
                 st.error("No se pudo procesar la fotografía.")
-    with st.form("external_manual"):
-        manual = st.text_input("Código de barras manual", placeholder="EAN / UPC / código externo")
-        if st.form_submit_button("Consultar código externo", type="primary") and manual.strip():
-            handle_barcode(manual)
+    with st.expander("Alternativa: código externo manual"):
+        with st.form("external_manual"):
+            manual = st.text_input("Código de barras manual", placeholder="EAN / UPC / código externo")
+            if st.form_submit_button("Consultar código externo", type="primary") and manual.strip():
+                handle_barcode(manual)
     if st.session_state.get("scan_last"):
         code = st.session_state["scan_last"]
         matches = st.session_state.get("scan_matches", [])
@@ -884,6 +883,7 @@ def clear_description_selection():
 
 
 def clear_codes():
+    select_description_mode()
     st.session_state["query_codes"] = ""
     st.session_state.pop("query_results", None)
 
@@ -913,13 +913,8 @@ with tab_query:
     else:
         mode = st.radio("Buscar por", ["Código", "Descripción"], horizontal=True,
                         key="search_mode_v2", on_change=change_search_mode)
-        scan_open = st.session_state.get("scan_open", False)
-        st.button("✕ Cerrar escáner" if scan_open else "📷 Escanear código de barras",
-                  key="camera_search_button", type="primary", use_container_width=True,
-                  on_click=toggle_scan_panel)
-        if scan_open:
-            scan_panel()
-        elif mode == "Descripción":
+        scan_panel()
+        if mode == "Descripción":
             description = st.text_input(
                 "Descripción del artículo", placeholder="Ej.: taladro 20V",
                 key="description_query", on_change=clear_description_selection,
@@ -943,6 +938,7 @@ with tab_query:
                         key="description_selection", on_change=select_description_mode,
                     )
                     if st.button("🔎 Consultar seleccionados", type="primary", disabled=not chosen):
+                        select_description_mode()
                         st.session_state["query_results"] = query_products(chosen)
         else:
             with st.form("query_form"):
@@ -964,6 +960,7 @@ with tab_query:
             )
 
             if submitted:
+                select_description_mode()
                 codes = []
                 for token in re.split(r"[\n,;\s]+", query_text.strip()):
                     code = normalize_code(token)
@@ -1280,4 +1277,3 @@ with tab_admin:
                     st.error(f"No se pudo publicar el catálogo: {exc}")
             if st.session_state.pop("external_success", False):
                 st.success("Catálogo de códigos externos publicado correctamente.")
-
