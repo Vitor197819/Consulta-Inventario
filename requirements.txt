@@ -5,3 +5,4 @@ SQLAlchemy>=2.0,<3
 psycopg2-binary>=2.9,<3
 
 zxing-cpp>=2.2,<3
+xlrd>=2.0.1,<3
