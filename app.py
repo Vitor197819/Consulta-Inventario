@@ -1,4 +1,6 @@
 import io
+import hashlib
+import logging
 from html import escape
 from decimal import Decimal
 import os
@@ -13,7 +15,7 @@ from PIL import Image
 import zxingcpp
 from sqlalchemy import create_engine, inspect, text as sql_text
 from sqlalchemy.engine import URL
-from sqlalchemy.pool import NullPool
+from sqlalchemy.exc import SQLAlchemyError
 
 APP_TITLE = "Inventario Tienda 6"
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Cambiar123")
@@ -315,9 +317,10 @@ def get_engine():
         port=int(DB_PORT),
         database=DB_NAME,
     )
-    return create_engine(url, pool_pre_ping=True, poolclass=NullPool)
+    return create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=2, pool_recycle=300, pool_timeout=15, connect_args={"connect_timeout": 10})
 
 
+@st.cache_resource
 def init_db():
     engine = get_engine()
     with engine.begin() as conn:
@@ -331,6 +334,15 @@ def init_db():
                 """
             )
         )
+
+    # Existing installations benefit immediately; new uploads recreate the index.
+    try:
+        with engine.begin() as conn:
+            if inspect(conn).has_table("products"):
+                conn.execute(sql_text("CREATE INDEX IF NOT EXISTS idx_products_codigo_match ON products (codigo_match)"))
+    except SQLAlchemyError:
+        logging.getLogger(__name__).warning("No se pudo crear el índice inicial de productos", exc_info=True)
+    return True
 
 
 def normalize_code(value):
@@ -649,15 +661,6 @@ def build_products(sales, inventory, locations):
 def publish_data(products, total_sales, sales_name, inventory_name):
     engine = get_engine()
 
-    products.to_sql(
-        "products_upload_tmp",
-        engine,
-        if_exists="replace",
-        index=False,
-        method="multi",
-        chunksize=1000,
-    )
-
     metadata = {
         "updated_at": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "sales_file": sales_name,
@@ -667,6 +670,16 @@ def publish_data(products, total_sales, sales_name, inventory_name):
     }
 
     with engine.begin() as conn:
+        conn.execute(sql_text("SELECT pg_advisory_xact_lock(600601)"))
+        products.to_sql(
+            "products_upload_tmp",
+            conn,
+            if_exists="replace",
+            index=False,
+            method="multi",
+            chunksize=1000,
+        )
+
         conn.execute(sql_text("DROP TABLE IF EXISTS products"))
         conn.execute(
             sql_text(
@@ -674,6 +687,8 @@ def publish_data(products, total_sales, sales_name, inventory_name):
             )
         )
 
+        conn.execute(sql_text("CREATE INDEX IF NOT EXISTS idx_products_codigo_match ON products (codigo_match)"))
+        conn.execute(sql_text("ANALYZE products"))
         for key, value in metadata.items():
             conn.execute(
                 sql_text(
@@ -687,7 +702,13 @@ def publish_data(products, total_sales, sales_name, inventory_name):
                 {"key": key, "value": value},
             )
 
+    get_metadata.clear()
+    products_table_exists.clear()
+    query_products.clear()
+    search_descriptions.clear()
 
+
+@st.cache_data(ttl=10, max_entries=1, show_spinner=False)
 def get_metadata():
     init_db()
     engine = get_engine()
@@ -698,10 +719,12 @@ def get_metadata():
     return dict(rows)
 
 
+@st.cache_data(ttl=20, max_entries=1, show_spinner=False)
 def products_table_exists():
     return inspect(get_engine()).has_table("products")
 
 
+@st.cache_data(ttl=20, max_entries=256, show_spinner=False)
 def query_products(codes):
     if not codes:
         return pd.DataFrame()
@@ -735,6 +758,7 @@ def description_terms(value):
     return normalized.split()
 
 
+@st.cache_data(ttl=20, max_entries=256, show_spinner=False)
 def search_descriptions(value):
     terms = description_terms(value)
     if sum(map(len, terms)) < 3:
@@ -797,11 +821,21 @@ def read_external(uploaded):
 
 def publish_external(df, filename):
     with get_engine().begin() as conn:
+        conn.execute(sql_text("SELECT pg_advisory_xact_lock(600602)"))
         conn.execute(sql_text("CREATE TABLE IF NOT EXISTS codigos_externos (codigo_externo TEXT NOT NULL, codigo_match TEXT NOT NULL, PRIMARY KEY (codigo_externo, codigo_match))"))
         conn.execute(sql_text("DELETE FROM codigos_externos"))
         df.to_sql("codigos_externos", conn, if_exists="append", index=False, method="multi", chunksize=1000)
         for key, value in {"external_count": str(len(df)), "external_file": filename, "external_updated": datetime.now().strftime("%d/%m/%Y %H:%M")}.items():
             conn.execute(sql_text("INSERT INTO metadata(key,value) VALUES (:key,:value) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value"), {"key": key, "value": value})
+
+    get_metadata.clear()
+    external_table_exists.clear()
+    lookup_external.clear()
+
+
+@st.cache_data(ttl=20, max_entries=1, show_spinner=False)
+def external_table_exists():
+    return inspect(get_engine()).has_table("codigos_externos")
 
 
 def barcode_aliases(code):
@@ -814,10 +848,11 @@ def barcode_aliases(code):
     return variants
 
 
+@st.cache_data(ttl=20, max_entries=512, show_spinner=False)
 def lookup_external(code):
     engine = get_engine()
     variants = barcode_aliases(code.strip())
-    if not inspect(engine).has_table("codigos_externos"):
+    if not external_table_exists():
         return []
     with engine.connect() as conn:
         rows = conn.execute(sql_text("SELECT DISTINCT codigo_match FROM codigos_externos WHERE codigo_externo IN (:a,:b) ORDER BY codigo_match"), {"a": variants[0], "b": variants[-1]}).fetchall()
@@ -927,6 +962,36 @@ def clear_codes():
     select_description_mode()
     st.session_state["query_codes"] = ""
     st.session_state.pop("query_results", None)
+
+
+def upload_fingerprint(uploaded):
+    return (uploaded.name, hashlib.sha256(uploaded.getvalue()).hexdigest())
+
+
+def prepare_product_upload(sales_file, inventory_file, locations_file):
+    key = tuple(upload_fingerprint(f) for f in (sales_file, inventory_file, locations_file))
+    cached = st.session_state.get("prepared_product_upload")
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    sales = read_sales(sales_file)
+    inventory = read_inventory(inventory_file)
+    locations = read_locations(locations_file)
+    products = build_products(sales, inventory, locations)
+    result = (sales, inventory, locations, products)
+    st.session_state["prepared_product_upload"] = (key, result)
+    return result
+
+
+def prepare_external_upload(uploaded):
+    key = upload_fingerprint(uploaded)
+    cached = st.session_state.get("prepared_external_upload")
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    external = read_external(uploaded)
+    ambiguous = int((external.groupby("codigo_externo")["codigo_match"].nunique() > 1).sum())
+    result = (external, ambiguous)
+    st.session_state["prepared_external_upload"] = (key, result)
+    return result
 
 
 metadata = get_metadata()
@@ -1222,10 +1287,7 @@ with tab_admin:
 
             if sales_file and inventory_file and locations_file:
                 try:
-                    sales = read_sales(sales_file)
-                    inventory = read_inventory(inventory_file)
-                    locations = read_locations(locations_file)
-                    products = build_products(sales, inventory, locations)
+                    sales, inventory, locations, products = prepare_product_upload(sales_file, inventory_file, locations_file)
 
                     total_sales = float(sales["monto"].sum())
 
@@ -1303,8 +1365,7 @@ with tab_admin:
             external_file = st.file_uploader("4. Códigos externos — Excel o CSV", type=["xlsx", "xls", "csv"], key="external_upload")
             if external_file is not None:
                 try:
-                    external = read_external(external_file)
-                    ambiguous = int((external.groupby("codigo_externo")["codigo_match"].nunique() > 1).sum())
+                    external, ambiguous = prepare_external_upload(external_file)
                     st.info(f"{len(external):,} equivalencias únicas · {ambiguous} códigos con varios artículos.")
                     if st.button("Publicar códigos externos", type="primary"):
                         publish_external(external, external_file.name)
