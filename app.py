@@ -1,4 +1,5 @@
 import io
+from contextlib import nullcontext
 import hashlib
 import logging
 from html import escape
@@ -658,7 +659,7 @@ def build_products(sales, inventory, locations):
     ].copy()
 
 
-def publish_data(products, total_sales, sales_name, inventory_name):
+def publish_data(products, total_sales, sales_name, inventory_name, connection=None):
     engine = get_engine()
 
     metadata = {
@@ -669,7 +670,7 @@ def publish_data(products, total_sales, sales_name, inventory_name):
         "product_count": str(len(products)),
     }
 
-    with engine.begin() as conn:
+    with (engine.begin() if connection is None else nullcontext(connection)) as conn:
         conn.execute(sql_text("SELECT pg_advisory_xact_lock(600601)"))
         products.to_sql(
             "products_upload_tmp",
@@ -702,6 +703,11 @@ def publish_data(products, total_sales, sales_name, inventory_name):
                 {"key": key, "value": value},
             )
 
+    if connection is None:
+        clear_product_caches()
+
+
+def clear_product_caches():
     get_metadata.clear()
     products_table_exists.clear()
     query_products.clear()
@@ -819,8 +825,8 @@ def read_external(uploaded):
     return df
 
 
-def publish_external(df, filename):
-    with get_engine().begin() as conn:
+def publish_external(df, filename, connection=None):
+    with (get_engine().begin() if connection is None else nullcontext(connection)) as conn:
         conn.execute(sql_text("SELECT pg_advisory_xact_lock(600602)"))
         conn.execute(sql_text("CREATE TABLE IF NOT EXISTS codigos_externos (codigo_externo TEXT NOT NULL, codigo_match TEXT NOT NULL, PRIMARY KEY (codigo_externo, codigo_match))"))
         conn.execute(sql_text("DELETE FROM codigos_externos"))
@@ -828,6 +834,11 @@ def publish_external(df, filename):
         for key, value in {"external_count": str(len(df)), "external_file": filename, "external_updated": datetime.now().strftime("%d/%m/%Y %H:%M")}.items():
             conn.execute(sql_text("INSERT INTO metadata(key,value) VALUES (:key,:value) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value"), {"key": key, "value": value})
 
+    if connection is None:
+        clear_external_caches()
+
+
+def clear_external_caches():
     get_metadata.clear()
     external_table_exists.clear()
     lookup_external.clear()
@@ -1253,128 +1264,87 @@ with tab_query:
 
 with tab_admin:
     st.markdown("### Actualización de datos")
-    st.caption(
-        "Carga ventas, existencias y ubicaciones. "
-        "No se modifica el formato de los códigos."
-    )
-
-    password = st.text_input(
-        "Clave de administrador",
-        type="password",
-        placeholder="Ingresa la clave",
-    )
-
+    st.caption("Publica ventas, existencias y ubicaciones juntas. Los códigos externos son opcionales y se conservan si no cargas un archivo nuevo.")
+    password = st.text_input("Clave de administrador", type="password", placeholder="Ingresa la clave")
     if password:
         if password != ADMIN_PASSWORD:
             st.error("Clave incorrecta.")
         else:
             st.success("Acceso autorizado.")
-
-            sales_file = st.file_uploader(
-                "1. Ventas — Vta2026.xlsx",
-                type=["xlsx"],
-            )
-
-            inventory_file = st.file_uploader(
-                "2. Existencias — fallaApp.xlsx",
-                type=["xlsx"],
-            )
-
-            locations_file = st.file_uploader(
-                "3. Ubicaciones — XXVEProductAisleRack.csv",
-                type=["csv"],
-            )
-
-            if sales_file and inventory_file and locations_file:
-                try:
-                    sales, inventory, locations, products = prepare_product_upload(sales_file, inventory_file, locations_file)
-
-                    total_sales = float(sales["monto"].sum())
-
-                    sales_codes = set(sales["codigo_match"])
-                    inv_codes = set(inventory["codigo_match"])
-                    common = len(sales_codes & inv_codes)
-
-                    st.markdown("### Validación")
-
-                    c1, c2 = st.columns(2)
-                    c1.metric(
-                        "Venta total",
-                        f"Q {total_sales:,.2f}",
-                    )
-                    c2.metric(
-                        "Códigos cruzados",
-                        f"{common:,}",
-                    )
-
-                    c3, c4 = st.columns(2)
-                    c3.metric(
-                        "Códigos ventas",
-                        f"{len(sales_codes):,}",
-                    )
-                    c4.metric(
-                        "Códigos existencias",
-                        f"{len(inv_codes):,}",
-                    )
-
-                    location_codes = locations["codigo_match"].nunique()
-
-                    st.info(
-                        f"Se guardarán {len(products):,} productos consolidados. "
-                        f"Ubicaciones: {location_codes:,} códigos y "
-                        f"{len(locations):,} ubicaciones consolidadas, "
-                        f"cada una con su cantidad."
-                    )
-
-                    if st.button(
-                        "✅ Publicar datos",
-                        type="primary",
-                    ):
-                        publish_data(
-                            products,
-                            total_sales,
-                            sales_file.name,
-                            inventory_file.name,
-                        )
-
-                        st.session_state.pop(
-                            "query_results",
-                            None,
-                        )
-
-                        st.success(
-                            "Datos publicados correctamente."
-                        )
-                        st.rerun()
-
-                except Exception as exc:
-                    st.error(
-                        f"No se pudo validar la carga: {exc}"
-                    )
-            else:
-                st.info(
-                    "Selecciona los tres archivos para validar."
-                )
-
-
+            if st.session_state.get("update_success"):
+                st.success(st.session_state.pop("update_success"))
+            generation = st.session_state.get("upload_generation", 0)
+            sales_file = st.file_uploader("1. Ventas — Vta2026.xlsx", type=["xlsx"], key=f"sales_upload_{generation}")
+            inventory_file = st.file_uploader("2. Existencias — fallaApp.xlsx", type=["xlsx"], key=f"inventory_upload_{generation}")
+            locations_file = st.file_uploader("3. Ubicaciones — XXVEProductAisleRack.csv", type=["csv"], key=f"locations_upload_{generation}")
             st.divider()
-            st.markdown("### Catálogo de códigos externos")
-            st.caption("Carga independiente: admite el archivo original de AS/400 (Excel o CSV), procesa todas las hojas y elimina duplicados. Publica siempre el catálogo completo.")
+            st.markdown("### Catálogo de códigos externos (opcional)")
             if metadata.get("external_count"):
                 st.info(f"Equivalencias publicadas: {int(metadata['external_count']):,} · {metadata.get('external_updated', '')}")
-            external_file = st.file_uploader("4. Códigos externos — Excel o CSV", type=["xlsx", "xls", "csv"], key="external_upload")
+            external_file = st.file_uploader("4. Códigos externos — Excel o CSV", type=["xlsx", "xls", "csv"], key=f"external_upload_{generation}")
+            st.caption("Carga el catálogo completo solo cuando quieras actualizarlo. Si lo dejas vacío, no se modifica.")
+
+            daily_files = [sales_file, inventory_file, locations_file]
+            daily_selected = any(f is not None for f in daily_files)
+            daily_complete = all(f is not None for f in daily_files)
+            valid = True
+            products = None
+            external = None
+            if daily_selected and not daily_complete:
+                st.warning("Para actualizar los productos debes seleccionar los tres archivos: ventas, existencias y ubicaciones.")
+                valid = False
+            if daily_complete:
+                try:
+                    sales, inventory, locations, products = prepare_product_upload(sales_file, inventory_file, locations_file)
+                    if products.empty:
+                        raise ValueError("No hay productos válidos.")
+                    total_sales = float(sales["monto"].sum())
+                    sales_codes = set(sales["codigo_match"])
+                    inv_codes = set(inventory["codigo_match"])
+                    st.markdown("### Validación de productos")
+                    c1, c2 = st.columns(2)
+                    c1.metric("Venta total", f"Q {total_sales:,.2f}")
+                    c2.metric("Códigos cruzados", f"{len(sales_codes & inv_codes):,}")
+                    c3, c4 = st.columns(2)
+                    c3.metric("Códigos ventas", f"{len(sales_codes):,}")
+                    c4.metric("Códigos existencias", f"{len(inv_codes):,}")
+                    st.info(f"Se guardarán {len(products):,} productos consolidados y {len(locations):,} ubicaciones consolidadas.")
+                except Exception as exc:
+                    valid = False
+                    st.error(f"No se pudieron validar los productos: {exc}")
             if external_file is not None:
                 try:
                     external, ambiguous = prepare_external_upload(external_file)
                     st.info(f"{len(external):,} equivalencias únicas · {ambiguous} códigos con varios artículos.")
-                    if st.button("Publicar códigos externos", type="primary"):
-                        publish_external(external, external_file.name)
-                        for key in ("query_results", "scan_last", "scan_matches", "scan_choice"):
-                            st.session_state.pop(key, None)
-                        st.session_state["external_success"] = True
-                        st.rerun()
                 except Exception as exc:
-                    st.error(f"No se pudo publicar el catálogo: {exc}")
-            if st.session_state.pop("external_success", False):
-                st.success("Catálogo de códigos externos publicado correctamente.")
-
+                    valid = False
+                    st.error(f"No se pudo validar el catálogo: {exc}")
+            if external_file is None:
+                st.caption("Códigos externos: se conserva el catálogo publicado.")
+            if not daily_selected:
+                st.caption("Productos: se conservan los datos publicados si actualizas solo códigos externos.")
+            if st.button("Actualizar datos", type="primary", disabled=not (valid and (products is not None or external is not None)), key="publish_all"):
+                try:
+                    with st.spinner("Actualizando datos…"):
+                        with get_engine().begin() as conn:
+                            if products is not None:
+                                publish_data(products, total_sales, sales_file.name, inventory_file.name, connection=conn)
+                            if external is not None:
+                                publish_external(external, external_file.name, connection=conn)
+                except Exception as exc:
+                    st.error(f"No se completó la actualización. Se conservan los datos anteriores: {exc}")
+                else:
+                    if products is not None:
+                        clear_product_caches()
+                    if external is not None:
+                        clear_external_caches()
+                    for key in ("query_results", "scan_last", "scan_matches", "scan_choice", "prepared_product_upload", "prepared_external_upload"):
+                        st.session_state.pop(key, None)
+                    updated = []
+                    if products is not None:
+                        updated.append("ventas, existencias y ubicaciones")
+                    if external is not None:
+                        updated.append("códigos externos")
+                    st.session_state["update_success"] = "Actualización completada: " + " y ".join(updated) + "."
+                    st.session_state["upload_generation"] = generation + 1
+                    st.rerun()
