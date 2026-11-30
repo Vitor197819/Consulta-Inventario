@@ -841,7 +841,10 @@ def scan_panel():
     photo_col, manual_col = st.columns(2)
     with photo_col:
         with st.expander("Foto del código"):
-            photo = st.camera_input("Fotografía el código de barras", key="scan_photo")
+            # Los expanders de Streamlit montan sus widgets incluso cerrados.
+            # No crear camera_input hasta una acción explícita del usuario.
+            photo_active = st.checkbox("Abrir cámara para foto", key="scan_photo_enabled", value=False)
+            photo = st.camera_input("Fotografía el código de barras", key="scan_photo") if photo_active else None
             if photo is not None and st.button("Leer fotografía", key="scan_photo_read"):
                 try:
                     image = Image.open(io.BytesIO(photo.getvalue())).convert("RGB")
